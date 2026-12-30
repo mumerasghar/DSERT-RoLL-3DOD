@@ -10,13 +10,22 @@ except:
 from collections import OrderedDict
 from al3d_det.models.image_modules.ifn.basic_blocks import BasicBlock2D
 
+
+def _build_image_backbone(config):
+    if config['type'] == 'SwinTransformer' and 'embed_dim' in config:
+        # The DSERT weights use patch_embed.proj and layers, unlike stock MMDetection.
+        from .swin_model.mmcv_custom.swin_transformer import SwinTransformer
+        config = dict(config, type=SwinTransformer)
+    return build_backbone(config)
+
+
 class MMDETFPN(nn.Module):
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = model_cfg
         self.imgconfig = model_cfg.IMGCONFIG
         self.fpnconfig = model_cfg.FPNCONFIG
-        self.img_backbone = build_backbone(self.imgconfig)
+        self.img_backbone = _build_image_backbone(self.imgconfig)
         if self.model_cfg.get('PRETRAINEDPATH', None) is not None:
             self.img_backbone.init_weights(self.model_cfg.PRETRAINEDPATH)
         if self.imgconfig.get('pretrained', None) is not None: 
@@ -112,7 +121,7 @@ class MMDETFPNTHERMAL(nn.Module):
         self.model_cfg = model_cfg
         self.imgconfig = model_cfg.IMGCONFIG
         self.fpnconfig = model_cfg.FPNCONFIG
-        self.img_backbone = build_backbone(self.imgconfig)
+        self.img_backbone = _build_image_backbone(self.imgconfig)
         if self.model_cfg.get('PRETRAINEDPATH', None) is not None:
             self.img_backbone.init_weights(self.model_cfg.PRETRAINEDPATH)
         if self.imgconfig.get('pretrained', None) is not None: 
@@ -210,7 +219,7 @@ class MMDETFPNEVENT(nn.Module):
         self.model_cfg = model_cfg
         self.imgconfig = model_cfg.IMGCONFIG
         self.fpnconfig = model_cfg.FPNCONFIG
-        self.img_backbone = build_backbone(self.imgconfig)
+        self.img_backbone = _build_image_backbone(self.imgconfig)
         if self.model_cfg.get('PRETRAINEDPATH', None) is not None:
             self.img_backbone.init_weights(self.model_cfg.PRETRAINEDPATH)
         if self.imgconfig.get('pretrained', None) is not None: 

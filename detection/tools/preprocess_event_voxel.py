@@ -17,7 +17,8 @@ The released checkpoint was trained with the events from the last
 1 / num_bins of each capture window, voxelized with bilinear time
 interpolation. Run with the defaults (num_bins=5, 1152x704, side=L) to
 match the released model. Pass --side both if you plan to train stereo
-event variants.
+event variants. Use --verify-existing to check cached grids and rebuild
+unreadable or invalid ones from their original events.
 
 Example
 -------
@@ -29,16 +30,18 @@ Example
 import argparse
 import os
 import sys
+import zipfile
+import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Tuple
 
 import numpy as np
 from tqdm import tqdm
 
 
-def events_to_voxel_grid(events: np.ndarray, num_bins: int,
-                          width: int, height: int) -> np.ndarray:
+def events_to_voxel_grid(events: np.ndarray, num_bins: int, width: int, height: int) -> np.ndarray:
     """
     Bilinear-time voxelization of a (N, 4) event array
     laid out as [timestamp, x, y, polarity].
@@ -53,6 +56,7 @@ def events_to_voxel_grid(events: np.ndarray, num_bins: int,
         deltaT = 1.0
 
     events = events.astype(np.float64, copy=True)
+    # Normalizing remaining events.
     events[:, 0] = (num_bins - 1) * (events[:, 0] - first_stamp) / deltaT
     ts = events[:, 0]
     xs = events[:, 1].astype(np.int64)
@@ -83,20 +87,39 @@ def events_to_voxel_grid(events: np.ndarray, num_bins: int,
     return voxel.reshape(num_bins, height, width)
 
 
-def _convert_one_npz(event_path: Path, out_path: Path,
-                     num_bins: int, width: int, height: int,
-                     overwrite: bool) -> bool:
-    if out_path.exists() and not overwrite:
+def _valid_voxel(path: Path, shape: Tuple[int, int, int]) -> bool:
+    try:
+        # Opening the archive alone does not decompress or CRC-check voxel.npy.
+        with np.load(path, allow_pickle=False) as archive:
+            grid = archive["voxel"]
+            return grid.shape == shape and grid.dtype == np.float32 and np.isfinite(grid).all()
+    except (EOFError, KeyError, ValueError, zipfile.BadZipFile, zlib.error):
         return False
+
+
+def _convert_one_npz(
+    event_path: Path, out_path: Path, num_bins: int, width: int, height: int,
+    overwrite: bool, verify_existing: bool = False,
+) -> bool:
+    if out_path.exists() and not overwrite:
+        if not verify_existing or _valid_voxel(out_path, (num_bins, height, width)):
+            return False
+        print(f"Rebuilding invalid voxel file: {out_path}", file=sys.stderr)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    event_data = np.load(event_path)['event']
+    with np.load(event_path, allow_pickle=False) as archive:
+        event_data = archive["event"]
     if event_data.size == 0:
         voxel = np.zeros((num_bins, height, width), dtype=np.float32)
     else:
         # raw layout: [x, y, polarity, timestamp]
         ev_t = event_data[:, 3]
         # Use the last (1 / num_bins) of the capture interval (training-time convention).
+        # 0ms       10ms      20ms      30ms      40ms      50ms
+        # |---------|---------|---------|---------|---------|
+        # |             Discarded                 |  Used   |
+        #                                         |---------|
+        #                                          5 bins
         cut = ev_t[-1] - (ev_t[-1] - ev_t[0]) / num_bins
         mask = ev_t > cut
         n = int(np.count_nonzero(mask))
@@ -110,13 +133,17 @@ def _convert_one_npz(event_path: Path, out_path: Path,
             ev[:, 3] = event_data[mask, 2]  # polarity
             voxel = events_to_voxel_grid(ev, num_bins, width, height)
 
-    np.savez_compressed(out_path, voxel=voxel)
+    # Publish only complete archives, even if a worker is interrupted.
+    with TemporaryDirectory(dir=out_path.parent) as tmp:
+        candidate = Path(tmp) / out_path.name
+        np.savez_compressed(candidate, voxel=voxel)
+        candidate.replace(out_path)
     return True
 
 
 def _process_sequence(task) -> Tuple[str, int, int, str]:
     """Returns (seq_label, n_written, n_skipped, status)."""
-    seq_dir, side, num_bins, width, height, overwrite = task
+    seq_dir, side, num_bins, width, height, overwrite, verify_existing = task
     label = f"{seq_dir.parent.name}/{seq_dir.name}"
     in_dir = seq_dir / f"rectified_EVENT_{side}"
     out_dir = seq_dir / f"VOXEL_{side}"
@@ -130,7 +157,7 @@ def _process_sequence(task) -> Tuple[str, int, int, str]:
     n_skipped = 0
     for f in files:
         try:
-            if _convert_one_npz(f, out_dir / f.name, num_bins, width, height, overwrite):
+            if _convert_one_npz(f, out_dir / f.name, num_bins, width, height, overwrite, verify_existing):
                 n_written += 1
             else:
                 n_skipped += 1
@@ -152,27 +179,37 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument('--data-root', required=True, type=Path,
-                    help='Path to processed_data/ (containing Clear/, Fog/, ...)')
-    ap.add_argument('--side', choices=['L', 'R', 'both'], default='L',
-                    help='Which event camera to process. '
-                         'ours.yaml only consumes VOXEL_L, so the default is L.')
-    ap.add_argument('--num-bins', type=int, default=5,
-                    help='Temporal bins of the voxel grid (default: 5)')
-    ap.add_argument('--width', type=int, default=1152, help='Voxel width  (default: 1152)')
-    ap.add_argument('--height', type=int, default=704, help='Voxel height (default: 704)')
-    ap.add_argument('--workers', type=int,
-                    default=max(1, (os.cpu_count() or 4) // 2),
-                    help='Parallel sequences to process (default: half of CPUs).')
-    ap.add_argument('--overwrite', action='store_true',
-                    help='Recompute voxel files even if they already exist.')
+    ap.add_argument(
+        "--data-root", required=True, type=Path, help="Path to processed_data/ (containing Clear/, Fog/, ...)"
+    )
+    ap.add_argument(
+        "--side",
+        choices=["L", "R", "both"],
+        default="L",
+        help="Which event camera to process. ours.yaml only consumes VOXEL_L, so the default is L.",
+    )
+    ap.add_argument("--num-bins", type=int, default=5, help="Temporal bins of the voxel grid (default: 5)")
+    ap.add_argument("--width", type=int, default=1152, help="Voxel width  (default: 1152)")
+    ap.add_argument("--height", type=int, default=704, help="Voxel height (default: 704)")
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=max(1, (os.cpu_count() or 4) // 2),
+        help="Parallel sequences to process (default: half of CPUs).",
+    )
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--overwrite", action="store_true", help="Recompute voxel files even if they already exist.")
+    mode.add_argument(
+        "--verify-existing", action="store_true",
+        help="Read cached grids and regenerate corrupt files or grids with wrong dimensions, dtype or nonfinite values.",
+    )
     args = ap.parse_args()
 
     if not args.data_root.is_dir():
         print(f"ERROR: --data-root {args.data_root} is not a directory", file=sys.stderr)
         return 1
 
-    sides = ['L', 'R'] if args.side == 'both' else [args.side]
+    sides = ["L", "R"] if args.side == "both" else [args.side]
     seqs = _collect_sequences(args.data_root)
     if not seqs:
         print(f"ERROR: no sequences found under {args.data_root}", file=sys.stderr)
@@ -186,18 +223,18 @@ def main() -> int:
     print("")
 
     tasks = [
-        (s, side, args.num_bins, args.width, args.height, args.overwrite)
+        (s, side, args.num_bins, args.width, args.height, args.overwrite, args.verify_existing)
         for s in seqs for side in sides
     ]
     failed = []
     total_written = total_skipped = 0
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         futures = [ex.submit(_process_sequence, t) for t in tasks]
-        for fut in tqdm(as_completed(futures), total=len(futures), desc='sequences'):
+        for fut in tqdm(as_completed(futures), total=len(futures), desc="sequences"):
             label, n_w, n_s, status = fut.result()
             total_written += n_w
             total_skipped += n_s
-            if status != 'ok':
+            if status != "ok":
                 failed.append((label, status))
                 tqdm.write(f"[!] {label}: {status}")
 
@@ -211,5 +248,5 @@ def main() -> int:
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     raise SystemExit(main())

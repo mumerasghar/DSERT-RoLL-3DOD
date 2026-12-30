@@ -4,9 +4,8 @@
 opencv-python==4.6.0.66
 opencv-python-headless==4.6.0.66
 
-# pickle5 is needed because some label.pkl files in the dataset use
-# pickle protocol 5, which Python 3.6 stdlib pickle does not support.
-pickle5
+# Python 3.8+ supports pickle protocol 5 for label.pkl in the standard library.
+pickle5; python_version < "3.8"
 
 # pycocotools is a transitive dep of vendored mmdet (used by mask utils).
 pycocotools

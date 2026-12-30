@@ -1,6 +1,11 @@
-import os
-import pickle5 as pickle
 import copy
+import os
+import sys
+
+if sys.version_info < (3, 8):
+    import pickle5 as pickle
+else:
+    import pickle
 
 import numpy as np
 import cv2
@@ -94,10 +99,24 @@ class DSERTTrainingDataset(DatasetTemplate):
     def __init__(self, dataset_cfg, class_names, root_path, training=True, logger=None) -> None:
         super().__init__(dataset_cfg, class_names, training, root_path, logger)
         self.max_distance = self.dataset_cfg.get('MAX_DIST', 80.0)
-        self.data_path = self.root_path + '/' + dataset_cfg.PROCESSED_DATA_TAG
-        self.split = self.dataset_cfg.DATA_SPLIT[self.mode]
-        split_dir = os.path.join(self.root_path, 'ImageSets/final', self.split + '.txt')
-        self.sample_sequence_list = [x.strip() for x in open(split_dir).readlines()]
+        self._load_split(self.dataset_cfg.DATA_SPLIT[self.mode])
+
+    def _load_split(self, split):
+        self.split = split
+        split_path = os.path.join(self.root_path, 'ImageSets', 'final', split + '.txt')
+        self.data_path = os.path.join(self.root_path, self.dataset_cfg.PROCESSED_DATA_TAG)
+        if not os.path.isfile(split_path):
+            # The flat release stores split lists and weather directories side by side.
+            flat_path = os.path.join(self.root_path, 'split', split + '.txt')
+            if not os.path.isfile(flat_path):
+                raise FileNotFoundError(f'DSERT split not found. Checked {split_path} and {flat_path}')
+            split_path = flat_path
+            if self.dataset_cfg.PROCESSED_DATA_TAG == 'processed_data' and not os.path.isdir(self.data_path):
+                self.data_path = self.root_path
+
+        with open(split_path) as f:
+            self.sample_sequence_list = [line.strip() for line in f if line.strip()]
+        self.infos = []
         self.init_infos()
 
     def set_split(self, split):
@@ -106,11 +125,7 @@ class DSERTTrainingDataset(DatasetTemplate):
             training=self.training, root_path=self.root_path,
             logger=self.logger
         )
-        self.split = split
-        split_dir = os.path.join(self.root_path, 'ImageSets/final', self.split + '.txt')
-        self.sample_sequence_list = [x.strip() for x in open(split_dir).readlines()]
-        self.infos = []
-        self.init_infos()
+        self._load_split(split)
 
     def init_infos(self):
         self.logger.info('Loading DSERT dataset')

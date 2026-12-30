@@ -1,5 +1,6 @@
 import os
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,6 +9,14 @@ import torch.nn.functional as F
 # ============================== #
 # === Load Network Params ==== #
 # ============================== #
+
+def _load_checkpoint(filename, map_location):
+    # Released checkpoints include NumPy float64 scalars in optimizer metadata.
+    if hasattr(torch.serialization, 'safe_globals'):
+        with torch.serialization.safe_globals([np.core.multiarray.scalar, np.dtype, type(np.dtype('float64'))]):
+            return torch.load(filename, map_location=map_location, weights_only=True)
+    return torch.load(filename, map_location=map_location)
+
 
 def load_params_from_file(model, filename, logger, to_cpu=False,fix_pretrained_weights=False):
 
@@ -18,7 +27,7 @@ def load_params_from_file(model, filename, logger, to_cpu=False,fix_pretrained_w
         '==> Loading parameters from checkpoint %s to %s' %
         (filename, 'CPU' if to_cpu else 'GPU'))
     loc_type = torch.device('cpu') if to_cpu else None
-    checkpoint = torch.load(filename, map_location=loc_type)
+    checkpoint = _load_checkpoint(filename, map_location=loc_type)
     model_state_disk = checkpoint['model_state']
 
     if 'version' in checkpoint:
@@ -26,14 +35,11 @@ def load_params_from_file(model, filename, logger, to_cpu=False,fix_pretrained_w
             '==> Checkpoint trained from version: %s' %
             checkpoint['version'])
 
-    update_model_state = {}
-    for key, val in model_state_disk.items():
-        if key in model.state_dict() and model.state_dict()[
-            key].shape == model_state_disk[key].shape:
-            update_model_state[key] = val
-            # logger.info('Update weight %s: %s' % (key, str(val.shape)))
-
     state_dict = model.state_dict()
+    update_model_state = {
+        key: val for key, val in model_state_disk.items()
+        if key in state_dict and state_dict[key].shape == val.shape
+    }
     state_dict.update(update_model_state)
     model.load_state_dict(state_dict)
 
@@ -62,7 +68,7 @@ def load_params_with_optimizer(
         '==> Loading parameters from checkpoint %s to %s' %
         (filename, 'CPU' if to_cpu else 'GPU'))
     loc_type = torch.device('cpu') if to_cpu else None
-    checkpoint = torch.load(filename, map_location=loc_type)
+    checkpoint = _load_checkpoint(filename, map_location=loc_type)
     epoch = checkpoint.get('epoch', -1)
     it = checkpoint.get('it', 0.0)
     # import pdb; pdb.set_trace()

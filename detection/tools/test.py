@@ -29,7 +29,7 @@ def parse_config():
     parser.add_argument('--ckpt', type=str, default=None, help='checkpoint to start from')
     parser.add_argument('--launcher', choices=['none', 'pytorch', 'slurm'], default='none')
     parser.add_argument('--tcp_port', type=int, default=18888, help='tcp port for distrbuted training')
-    parser.add_argument('--local_rank', type=int, default=0, help='local rank for distributed training')
+    parser.add_argument('--local-rank', '--local_rank', type=int, default=0, help='local rank for distributed evaluation')
     parser.add_argument('--set', dest='set_cfgs', default=None, nargs=argparse.REMAINDER,
                         help='set extra config keys if needed')
 
@@ -38,6 +38,8 @@ def parse_config():
     parser.add_argument('--eval_all', action='store_true', default=False, help='whether to evaluate all checkpoints')
     parser.add_argument('--ckpt_dir', type=str, default=None, help='specify a ckpt directory to be evaluated if needed')
     parser.add_argument('--save_to_file', action='store_true', default=False, help='')
+    parser.add_argument('--inference-only', action='store_true',
+                        help='save predictions and skip dataset metrics such as Waymo AP')
 
     args = parser.parse_args()
 
@@ -62,7 +64,7 @@ def eval_single_ckpt(model, test_loader, args, eval_output_dir, logger, epoch_id
     # start evaluation
     eval_utils.eval_one_epoch(
         cfg, model, test_loader, epoch_id, logger, dist_test=dist_test,
-        result_dir=eval_output_dir, save_to_file=args.save_to_file
+        result_dir=eval_output_dir, save_to_file=args.save_to_file, inference_only=args.inference_only
     )
 
 
@@ -121,7 +123,8 @@ def repeat_eval_ckpt(model, test_loader, args, eval_output_dir, logger, ckpt_dir
     cur_result_dir = eval_output_dir / ('epoch_%s' % cur_epoch_id) / cfg.DATA_CONFIG.DATA_SPLIT['test']
     tb_dict = eval_utils.eval_one_epoch(
         cfg, model, test_loader, cur_epoch_id, logger, dist_test=dist_test,
-        result_dir=cur_result_dir, save_to_file=args.save_to_file
+        result_dir=cur_result_dir, save_to_file=args.save_to_file,
+        inference_only=getattr(args, 'inference_only', False)
     )
 
     if cfg.LOCAL_RANK == 0:

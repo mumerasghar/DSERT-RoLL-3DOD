@@ -1,10 +1,12 @@
 import torch
 import torch.nn as nn
-try:
-    import torch_scatter
-except Exception as e:
-    # Incase someone doesn't want to use dynamic pillar vfe and hasn't installed torch_scatter
-    pass
+
+
+def _voxel_means(points, inverse, counts):
+    # torch.unique already returned the count for each occupied voxel.
+    sums = points.new_zeros((counts.numel(), points.size(1)))
+    sums.index_add_(0, inverse, points)
+    return sums / counts.unsqueeze(1)
 
 
 class DynamicMeanVFE(nn.Module):
@@ -57,7 +59,7 @@ class DynamicMeanVFE(nn.Module):
         
         unq_coords, unq_inv, unq_cnt = torch.unique(merge_coords, return_inverse=True, return_counts=True)
 
-        points_mean = torch_scatter.scatter_mean(points_data, unq_inv, dim=0)
+        points_mean = _voxel_means(points_data, unq_inv, unq_cnt)
         
         unq_coords = unq_coords.int()
         voxel_coords = torch.stack((torch.div(unq_coords, self.scale_xyz, rounding_mode='trunc'),
@@ -124,7 +126,7 @@ class DynamicMeanVFERadar(nn.Module):
         
         unq_coords, unq_inv, unq_cnt = torch.unique(merge_coords, return_inverse=True, return_counts=True)
 
-        points_mean = torch_scatter.scatter_mean(points_data, unq_inv, dim=0)
+        points_mean = _voxel_means(points_data, unq_inv, unq_cnt)
         
         unq_coords = unq_coords.int()
         voxel_coords = torch.stack((torch.div(unq_coords, self.scale_xyz, rounding_mode='trunc'),

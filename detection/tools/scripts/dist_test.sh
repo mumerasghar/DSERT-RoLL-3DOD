@@ -3,7 +3,13 @@
 # set -x
 NGPUSLIST=$1
 NGPUS=$2
-PY_ARGS=${@:3}
+shift 2
+export CUDA_VISIBLE_DEVICES="${NGPUSLIST}"
+
+if [[ "${NGPUS}" == 1 ]]; then
+    exec python test.py --launcher none "$@"
+fi
+
 while true
 do
     PORT=$(( ((RANDOM<<15)|RANDOM) % 49152 + 10000 ))
@@ -14,5 +20,5 @@ do
 done
 echo $PORT
 
-CUDA_VISIBLE_DEVICES=${NGPUSLIST} python -m torch.distributed.launch --nproc_per_node=${NGPUS} --rdzv_endpoint=localhost:${PORT} test.py --launcher pytorch ${PY_ARGS}
+exec python -m torch.distributed.launch --nproc_per_node="${NGPUS}" --rdzv_endpoint=localhost:${PORT} test.py --launcher pytorch "$@"
 
